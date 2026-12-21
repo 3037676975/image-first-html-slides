@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>页面还原对比 · Image First</title>
+<style>
+  * {box-sizing:border-box}
+  :root {color-scheme:light; --ink:#18243a; --muted:#51627a; --line:#d9e1ed; --blue:#214fc6}
+  body {margin:0; background:#f3f6fb; color:var(--ink); font:14px/1.6 system-ui,sans-serif}
+  main {width:min(1280px,94%); margin:32px auto 60px}
+  h1 {margin:4px 0 0; font-size:clamp(23px,3vw,32px); letter-spacing:-.02em}
+  h2 {font-size:18px; margin:0 0 16px}
+  .brand {font-weight:750; font-size:12px; letter-spacing:.15em; color:var(--blue)}
+  header, .bar, .meta, .views {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px}
+  .meta {gap:clamp(16px,3vw,42px)}
+  .meta strong {display:block; font-size:20px; font-variant-numeric:tabular-nums}
+  small, p {color:var(--muted); font-size:13px}
+  section {background:white; border:1px solid var(--line); border-radius:14px; padding:20px; margin-top:22px}
+  .views {gap:4px}
+  button {border:1px solid transparent; padding:8px 14px; border-radius:7px; cursor:pointer;
+          background:#eef2fa; color:var(--muted); font:inherit; font-weight:600}
+  button:hover {border-color:var(--blue)}
+  button[aria-pressed="true"] {background:var(--blue); color:white}
+  a {color:var(--blue); text-underline-offset:4px}
+  .tools {display:flex; gap:18px; align-items:center}
+  .scroll {overflow:auto; margin:16px 0; max-height:75vh; border:1px solid var(--line)}
+  #stage {position:relative; width:100%; overflow:hidden; --cut:50%; line-height:0; margin:auto}
+  img {display:block; width:100%}
+  #stage[data-mode="swipe"] img {width:200%}
+  #stage[data-mode="swipe"] #base {transform:translateX(-50%)}
+  #reference {position:absolute; inset:0; clip-path:inset(0 calc(100% - var(--cut) / 2) 0 0)}
+  .divider {position:absolute; inset:0 auto 0 var(--cut); width:2px; background:var(--blue); box-shadow:0 0 0 1px white}
+  .divider::before {content:"↔"; position:absolute; top:min(50%,32vh); transform:translate(-50%,-50%);
+                    background:var(--blue); color:white; padding:6px; border-radius:50%; line-height:1; font-size:20px}
+  input[type=range] {opacity:0; position:absolute; inset:0; height:100%; width:100%; margin:0; cursor:ew-resize}
+  #stage:focus-within {outline:3px solid var(--blue); outline-offset:-3px}
+  #stage:not([data-mode="swipe"]) :is(#reference,.divider,input),
+  #stage:not([data-mode="diff"]) #diff, #stage[data-mode="diff"] #base {display:none}
+  .dot {color:#dc2455}
+  p {margin:0}
+  table {width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums}
+  td, th {padding:10px 14px; text-align:right; border-top:1px solid var(--line); white-space:nowrap}
+  th:first-child {text-align:left}
+  thead {color:var(--muted)}
+  @media(max-width:620px) {
+    main {margin-top:16px}
+    section {padding:12px}
+    .meta {width:100%; gap:8px}
+    .meta strong {font-size:17px}
+    small {font-size:12px}
+    button {padding:7px 11px}
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><div class="brand" lang="en">IMAGE FIRST</div><h1>页面还原对比</h1></div>
+    <div class="meta">
+      <div><small>差异占比</small><strong>$ratio</strong></div>
+      <div><small>差异像素</small><strong>$count</strong></div>
+      <div><small>$limit</small><strong>$status</strong></div>
+    </div>
+  </header>
+  <section aria-label="图像对比">
+    <div class="bar">
+      <div class="views" role="group" aria-label="选择视图">
+        <button data-view="swipe" aria-pressed="true">滑动对比</button>
+        <button data-view="pair" aria-pressed="false">左右并排</button>
+        <button data-view="diff" aria-pressed="false">差异标记</button>
+      </div>
+      <div class="tools"><span>$width × $height px</span>
+        <label><input type="checkbox" id="zoom"> 原始尺寸</label>
+        <a href="comparison.json" download>下载 JSON</a>
+      </div>
+    </div>
+    <div class="scroll">
+      <div id="stage" data-mode="swipe">
+        <img id="base" src="comparison_side_by_side.png" alt="参考图在左，还原截图在右">
+        <img id="reference" src="comparison_side_by_side.png" alt="">
+        <img id="diff" src="comparison_diff.png" alt="差异像素以红色标记">
+        <div class="divider"></div>
+        <input id="slider" type="range" min="0" max="100" value="50" aria-label="参考图显示比例">
+      </div>
+    </div>
+    <div class="bar">
+      <p id="hint" aria-live="polite">左侧为参考图，右侧为还原截图。拖动分隔线或使用方向键查看。</p>
+      <p><span class="dot">●</span> 任一 RGB 通道差值大于 $threshold 即标记为差异。</p>
+    </div>
+  </section>
+  <section $hidden>
+    <h2>按元素查看差异</h2>
+    <div style="overflow:auto">
+      <table>
+        <thead><tr><th>元素</th><th>左、上、右、下 (px)</th><th>差异像素</th><th>差异占比</th></tr></thead>
+        <tbody>$rows</tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+  const stage = document.querySelector('#stage')
+  const slider = document.querySelector('#slider')
+  const zoom = document.querySelector('#zoom')
+  const buttons = document.querySelectorAll('[data-view]')
+  const hints = {
+    swipe: '左侧为参考图，右侧为还原截图。拖动分隔线或使用方向键查看。',
+    pair: '左侧为参考图，右侧为还原截图。',
+    diff: '红色标出差异，灰色背景保留还原页面的轮廓。'
+  }
+  function resize() {
+    const width = stage.dataset.mode === 'pair' ? $width * 2 : $width
+    stage.style.width = zoom.checked ? width + 'px' : '100%'
+  }
+  buttons.forEach(button => button.addEventListener('click', () => {
+    stage.dataset.mode = button.dataset.view
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b === button)))
+    document.querySelector('#hint').textContent = hints[stage.dataset.mode]
+    resize()
+  }))
+  slider.addEventListener('input', () => stage.style.setProperty('--cut', slider.value + '%'))
+  zoom.addEventListener('change', resize)
+</script>
+</body>
+</html>
