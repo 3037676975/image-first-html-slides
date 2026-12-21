@@ -16,6 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps, ImageFont, ImageChops, ImageStat
 from offline import Bundle, LIMIT
 from verify_render import load_rgb
+import player_review
 
 HERE = Path(__file__).resolve().parent
 FORMAT = {'format':'open-html-presentation','formatVersion':'1.0.0'}
@@ -144,6 +145,7 @@ def check_output(source,plan):
         if (p['kind']!='html' or not p['src'] or not p['ratio']>0 or
             p['slideId']!=entry['id'] or p['name']!=entry['name']):
             raise ValueError('导出后页号、顺序或页面数据异常')
+    return deck
 
 
 def check_match(actual, originals, current):
@@ -158,18 +160,19 @@ def check_match(actual, originals, current):
                 raise ValueError(f'第 {current+1} 页与第 {pos+1} 张原稿更接近，请核对页面顺序')
 
 
-def capture(file, sizes, plan, refs, output):
+def capture(file, sizes, plan, refs, output, *, player=None, review=None, root=None):
     """Exercise the generated viewer, never the input HTML or a mock render."""
     from playwright.sync_api import sync_playwright, Error
     width = min(1280, max(w for w,h in sizes))
     width = max(80,min(width, int(36000/sum(max(.6,h/w) for w,h in sizes))))
     heights = [max(1,round(width*h/w)) for w,h in sizes]
-    if sum(heights)>54000 or max(heights)>10000:
+    if not player and (sum(heights)>54000 or max(heights)>10000):
         raise ValueError('页面过长，无法安全排入单张对比图')
     margin, gap, label = 18, 16, 36
-    board = Image.new('RGB',(2*width+2*margin+gap,sum(heights)+len(sizes)*(label+margin)), '#edf4f6')
-    draw = ImageDraw.Draw(board)
-    font = ImageFont.load_default(size=min(17,max(10,width//12)))
+    if not player:
+        board = Image.new('RGB',(2*width+2*margin+gap,sum(heights)+len(sizes)*(label+margin)), '#edf4f6')
+        draw = ImageDraw.Draw(board)
+        font = ImageFont.load_default(size=min(17,max(10,width//12)))
     originals = [load_rgb(path).resize((48,27),Image.Resampling.LANCZOS) for path in refs]
     hashes = {}
     y = 0
@@ -219,34 +222,59 @@ def capture(file, sizes, plan, refs, output):
                 first = hashes.setdefault(digest(actual.tobytes()),num)
                 if num!=first and entry.get('repeatOf')!=first:
                     raise ValueError(f'第 {num} 页与第 {first} 页渲染结果完全相同')
+                if player:
+                    player_review.compare_native(root,review,entry,ref,actual)
+                    continue
                 for col,(caption,picture) in enumerate([('ORIGINAL',load_rgb(ref)),('HTML',actual)]):
                     x = margin+col*(width+gap)
                     draw.text((x,y+9),num+'   '+caption,fill='#095f5d',font=font)
                     board.paste(picture.resize((width,height),Image.Resampling.LANCZOS),(x,y+label))
                 y += height+label+margin
                 print(f"[{num}/{len(sizes)}] {entry['name']}")
+            if player:
+                context.close()
+                player_review.run_player(browser,player,file,plan,review)
         except Error as error:
             raise ValueError('离线检查失败，请检查脚本、图片及 Chromium 安装。'+str(error)[:180]) from error
         finally:
             browser.close()
-    board.save(output)
+    if player:
+        player_review.board(plan,refs,review,output)
+    else:
+        board.save(output)
 
 
-def deliver(root):
+def deliver(root, player=None):
     output, plan, refs, sizes = assemble(root)
-    dest = root/'delivery'
+    dest = root/('delivery' if player else 'review/draft')
     if dest.is_symlink() or (dest.exists() and any(dest.iterdir())):
-        raise ValueError('请先将上一版 delivery 目录改名留存，再重新生成')
+        raise ValueError(f'请先将上一版 {dest.name} 目录改名留存，再重新生成')
+    if (root/'review').is_symlink():
+        raise ValueError('review 不能是软链接')
+    (root/'review').mkdir(exist_ok=True)
+    review = None
+    if player:
+        if not player.is_file():
+            raise ValueError('请指定已构建的官方 dist/Player.html')
+        review = Path(tempfile.mkdtemp(prefix='run-',dir=root/'review'))
+        print('本次核验目录',review)
     with tempfile.TemporaryDirectory(dir=root) as directory:
         temp = Path(directory)
         play = temp/(plan['title']+'_演示.html')
         play.write_bytes(output.encode('utf8'))
-        check_output(play.read_text(encoding='utf8'),plan)
-        capture(play,sizes,plan,refs,temp/(plan['title']+'_复刻对比.png'))
+        deck = check_output(play.read_text(encoding='utf8'),plan)
+        if player:
+            player_review.preflight(root,plan,sizes,deck['pages'])
+        del deck
+        capture(play,sizes,plan,refs,temp/(plan['title']+'_复刻对比.png'),
+                player=player,review=review,root=root)
         if dest.exists():
             dest.rmdir()
         temp.rename(dest)
-    print(f"已核对 {plan['count']} 页，交付文件位于 {dest}")
+    if player:
+        print(f"共 {plan['count']} 页通过自动检查。交付前须按 AI.md 逐页目视复核。候选文件位于 {dest}")
+    else:
+        print(f"仅完成内置放映器预检，未验证播放器导入。正式交付请使用 build --player。草稿位于 {dest}")
 
 
 def main():
@@ -257,7 +285,8 @@ def main():
     start.add_argument('--count',required=True,type=int)
     start.add_argument('--confirmed',action='store_true',required=True)
     start.add_argument('refs',type=Path,nargs='+')
-    subs.add_parser('build',help='打包并逐页断网核验')
+    build = subs.add_parser('build',help='打包并逐页断网核验')
+    build.add_argument('--player',type=Path,help='正式核验时指定官方 dist/Player.html，省略仅作草稿预检')
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
@@ -266,7 +295,7 @@ def main():
             for p in plan['pages']:
                 print(p['id'],p['reference'],'-> pages/'+p['id']+'.html')
         else:
-            deliver(root)
+            deliver(root,player=args.player)
     except (KeyError,TypeError,ValueError,OSError,ImportError) as error:
         sys.exit(f'未交付。{error}')
 

@@ -36,6 +36,7 @@ class Delivery(unittest.TestCase):
     def reject(self,reason):
         with self.assertRaisesRegex(ValueError,reason): assemble(self.root)
         self.assertFalse((self.root/'delivery').exists())
+        self.assertFalse((self.root/'review'/'draft').exists())
 
     def test_wrong_input_count(self):
         with self.assertRaisesRegex(ValueError,'确认 3 页'): lock(self.root,'test',3,self.refs)
@@ -97,7 +98,8 @@ class Delivery(unittest.TestCase):
     @unittest.skipUnless(os.getenv('CHECK_RENDER'),'set CHECK_RENDER=1 for Chromium')
     def test_offline_capture(self):
         deliver(self.root)
-        out=self.root/'delivery'
+        self.assertFalse((self.root/'delivery').exists())
+        out=self.root/'review'/'draft'
         self.assertEqual(sorted(f.suffix for f in out.iterdir()),['.html','.png'])
         with Image.open(next(out.glob('*.png'))) as image:
             self.assertEqual(image.size,(1332,828))
@@ -108,3 +110,4 @@ class Delivery(unittest.TestCase):
         self.write(self.b,'02','One<span hidden>hidden</span>')
         with self.assertRaisesRegex(ValueError,'渲染结果完全相同'):deliver(self.root)
         self.assertFalse((self.root/'delivery').exists())
+        self.assertFalse((self.root/'review'/'draft').exists())
